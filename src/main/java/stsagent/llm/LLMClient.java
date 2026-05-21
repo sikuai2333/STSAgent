@@ -12,6 +12,8 @@ import org.apache.logging.log4j.Logger;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -37,7 +39,7 @@ public class LLMClient {
 
     public LLMClient(String apiKey, String baseUrl, String model) {
         this.apiKey = apiKey;
-        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        this.baseUrl = normalizeBaseUrl(baseUrl);
         this.model = model;
 
         this.client = new OkHttpClient.Builder()
@@ -90,7 +92,7 @@ public class LLMClient {
         JsonObject requestBody = buildRequestBody(messages, false);
 
         Request request = new Request.Builder()
-                .url(baseUrl + "/chat/completions")
+                .url(endpoint("/chat/completions"))
                 .addHeader("Authorization", "Bearer " + apiKey)
                 .addHeader("Content-Type", "application/json")
                 .post(RequestBody.create(gson.toJson(requestBody), JSON))
@@ -132,7 +134,7 @@ public class LLMClient {
         JsonObject requestBody = buildRequestBody(messages, true);
 
         Request request = new Request.Builder()
-                .url(baseUrl + "/chat/completions")
+                .url(endpoint("/chat/completions"))
                 .addHeader("Authorization", "Bearer " + apiKey)
                 .addHeader("Content-Type", "application/json")
                 .post(RequestBody.create(gson.toJson(requestBody), JSON))
@@ -215,7 +217,7 @@ public class LLMClient {
         JsonObject requestBody = buildRequestBody(messages, false, tools);
 
         Request request = new Request.Builder()
-                .url(baseUrl + "/chat/completions")
+                .url(endpoint("/chat/completions"))
                 .addHeader("Authorization", "Bearer " + apiKey)
                 .addHeader("Content-Type", "application/json")
                 .post(RequestBody.create(gson.toJson(requestBody), JSON))
@@ -273,6 +275,44 @@ public class LLMClient {
     }
 
     /**
+     * List available models from an OpenAI-compatible endpoint.
+     */
+    public List<String> listModels() throws IOException {
+        Request request = new Request.Builder()
+                .url(endpoint("/models"))
+                .addHeader("Authorization", "Bearer " + apiKey)
+                .addHeader("Accept", "application/json")
+                .get()
+                .build();
+
+        try (Response response = client.newCall(request).execute()) {
+            if (!response.isSuccessful()) {
+                String errorBody = response.body() != null ? response.body().string() : "Unknown error";
+                throw new IOException("LLM API error: " + response.code() + " - " + errorBody);
+            }
+
+            String responseBody = response.body() != null ? response.body().string() : "{}";
+            JsonObject json = new JsonParser().parse(responseBody).getAsJsonObject();
+            List<String> models = new ArrayList<>();
+
+            if (json.has("data") && json.get("data").isJsonArray()) {
+                JsonArray data = json.getAsJsonArray("data");
+                for (JsonElement elem : data) {
+                    if (!elem.isJsonObject()) {
+                        continue;
+                    }
+                    JsonObject model = elem.getAsJsonObject();
+                    if (model.has("id") && !model.get("id").isJsonNull()) {
+                        models.add(model.get("id").getAsString());
+                    }
+                }
+            }
+
+            return models;
+        }
+    }
+
+    /**
      * Test connection to the LLM API.
      */
     public boolean testConnection() {
@@ -290,10 +330,88 @@ public class LLMClient {
     // Configuration update methods
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public void setBaseUrl(String baseUrl) {
-        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        this.baseUrl = normalizeBaseUrl(baseUrl);
     }
     public void setModel(String model) { this.model = model; }
 
     public String getModel() { return model; }
     public String getBaseUrl() { return baseUrl; }
+
+    public static String normalizeBaseUrl(String rawBaseUrl) {
+        if (rawBaseUrl == null) {
+            return "";
+        }
+
+        String value = rawBaseUrl.trim();
+        if (value.isEmpty()) {
+            return "";
+        }
+
+        if (!hasScheme(value)) {
+            String scheme = shouldUseHttp(value) ? "http" : "https";
+            value = scheme + "://" + value;
+        }
+
+        try {
+            URI uri = new URI(value);
+            String scheme = uri.getScheme() != null ? uri.getScheme() : "https";
+            String authority = uri.getRawAuthority();
+            if (authority == null || authority.trim().isEmpty()) {
+                authority = uri.getHost();
+                if (authority == null || authority.trim().isEmpty()) {
+                    return trimTrailingSlash(value);
+                }
+                int port = uri.getPort();
+                if (port != -1) {
+                    authority = authority + ":" + port;
+                }
+            }
+
+            String path = uri.getRawPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                path = "/v1";
+            } else {
+                path = trimTrailingSlash(path);
+            }
+
+            StringBuilder normalized = new StringBuilder();
+            normalized.append(scheme).append("://").append(authority).append(path);
+            if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) {
+                normalized.append('?').append(uri.getRawQuery());
+            }
+            return trimTrailingSlash(normalized.toString());
+        } catch (URISyntaxException e) {
+            return trimTrailingSlash(value);
+        }
+    }
+
+    private String endpoint(String suffix) {
+        return baseUrl + suffix;
+    }
+
+    private static boolean hasScheme(String value) {
+        return value.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*");
+    }
+
+    private static boolean shouldUseHttp(String value) {
+        String host = value;
+        int slash = host.indexOf('/');
+        if (slash >= 0) {
+            host = host.substring(0, slash);
+        }
+        host = host.trim().toLowerCase();
+        return host.startsWith("localhost")
+                || host.startsWith("127.0.0.1")
+                || host.startsWith("0.0.0.0")
+                || host.startsWith("[::1]")
+                || host.equals("::1");
+    }
+
+    private static String trimTrailingSlash(String value) {
+        String result = value;
+        while (result.endsWith("/") && result.length() > 1) {
+            result = result.substring(0, result.length() - 1);
+        }
+        return result;
+    }
 }

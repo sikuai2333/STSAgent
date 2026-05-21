@@ -5,6 +5,8 @@ import com.google.gson.JsonObject;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -21,10 +23,11 @@ public class BuiltinTools {
     public static final String GET_RELICS = "get_relics";
     public static final String GET_POTIONS = "get_potions";
     public static final String GET_MAP = "get_map";
+    public static final String IS_GAME_OVER = "is_game_over";
 
     private static final Set<String> BUILTIN_TOOL_NAMES = new HashSet<>(Arrays.asList(
             GET_GAME_STATE, GET_COMBAT_STATE, GET_SCREEN,
-            GET_DECK, GET_RELICS, GET_POTIONS, GET_MAP
+            GET_DECK, GET_RELICS, GET_POTIONS, GET_MAP, IS_GAME_OVER
     ));
 
     private final GameStateReader reader;
@@ -63,6 +66,12 @@ public class BuiltinTools {
                 return reader.getPotions();
             case GET_MAP:
                 return reader.getMap();
+            case IS_GAME_OVER:
+                Map<String, Object> goState = new java.util.LinkedHashMap<>();
+                goState.put("game_over", reader.isGameOver());
+                goState.put("main_menu", reader.isMainMenu());
+                goState.put("in_game", reader.isInGame());
+                return new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(goState);
             default:
                 return "{\"error\": \"Unknown tool: " + toolName + "\"}";
         }
@@ -114,6 +123,12 @@ public class BuiltinTools {
                 GET_MAP,
                 "Get map information: current floor, act, current room, " +
                 "available next nodes with symbols, boss name."
+        ));
+
+        tools.add(createTool(
+                IS_GAME_OVER,
+                "Check if the game is over (death/victory) or at main menu. " +
+                "Use this to determine if a new game should be started."
         ));
 
         return tools;

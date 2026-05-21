@@ -45,7 +45,9 @@ public class STSAgent implements PostInitializeSubscriber, PostUpdateSubscriber,
     private Agent agent;
     private ChatOverlay chatOverlay;
 
-    private String statusMessage = "Initializing...";
+    private String statusMessage = "初始化中...";
+    private boolean autoStartAttempted = false;
+    private long nextAutoStartAttemptAt = 0L;
 
     public static void initialize() {
         logger.info("Initializing STS Agent mod");
@@ -84,10 +86,10 @@ public class STSAgent implements PostInitializeSubscriber, PostUpdateSubscriber,
 
         // Check API key
         if (!config.hasApiKey()) {
-            statusMessage = "API Key not set!";
+            statusMessage = "API密钥未设置！";
             logger.warn("LLM API key not configured. Edit the config file.");
         } else {
-            statusMessage = "Ready";
+            statusMessage = config.isAutoEnabled() ? "就绪，等待自动启动" : "就绪";
         }
 
         logger.info("STS Agent initialization complete");
@@ -220,6 +222,7 @@ public class STSAgent implements PostInitializeSubscriber, PostUpdateSubscriber,
         if (chatOverlay != null) {
             chatOverlay.update();
         }
+        maybeAutoStart();
         // Hotkeys are handled by InputPatch to avoid double-toggle
     }
 
@@ -235,4 +238,42 @@ public class STSAgent implements PostInitializeSubscriber, PostUpdateSubscriber,
     public AgentConfig getConfig() { return config; }
     public Agent getAgent() { return agent; }
     public ChatOverlay getChatOverlay() { return chatOverlay; }
+
+    private void maybeAutoStart() {
+        if (config == null || agent == null || mcpClient == null || !config.isAutoEnabled()) {
+            return;
+        }
+        if (agent.isRunning() || autoStartAttempted) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now < nextAutoStartAttemptAt) {
+            return;
+        }
+        nextAutoStartAttemptAt = now + config.getAutoRetryMs();
+
+        if (!config.hasApiKey()) {
+            statusMessage = "API密钥未设置，自动启动暂停";
+            logger.warn("Auto play waiting for API key");
+            return;
+        }
+
+        if (!mcpClient.isAvailable()) {
+            statusMessage = "等待 MCPTheSpire 服务";
+            logger.info("Auto play waiting for MCP server at {}", config.getMcpServerUrl());
+            return;
+        }
+
+        autoStartAttempted = true;
+        statusMessage = "AI自动运行中";
+        logger.info("Auto play starting with {} A{}", config.getAutoCharacter(), config.getAutoAscension());
+        agent.play(
+                message -> logger.info("[AutoPlay] {}", message),
+                () -> {
+                    statusMessage = "AI自动运行已停止";
+                    logger.info("Auto play stopped");
+                }
+        );
+    }
 }

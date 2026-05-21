@@ -10,15 +10,23 @@ import com.megacrit.cardcrawl.core.Settings;
 import com.megacrit.cardcrawl.helpers.FontHelper;
 import com.megacrit.cardcrawl.helpers.ImageMaster;
 import com.megacrit.cardcrawl.helpers.input.InputHelper;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import stsagent.agent.Agent;
+import stsagent.config.AgentConfig;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.datatransfer.DataFlavor;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Chat overlay with STS-themed visuals.
@@ -51,10 +59,19 @@ public class ChatOverlay {
     private static final Color AI_BORDER = new Color(0.4f, 0.35f, 0.5f, 0.5f);
     private static final Color SYS_BG = new Color(0.10f, 0.10f, 0.08f, 0.85f);
     private static final Color SYS_BORDER = new Color(0.5f, 0.45f, 0.2f, 0.4f);
+    private static final Color LINE_NEUTRAL = new Color(0.95f, 0.95f, 0.98f, 1f);
+    private static final Color LINE_SUCCESS = new Color(0.42f, 0.96f, 0.58f, 1f);
+    private static final Color LINE_IMPORTANT = new Color(0.74f, 0.56f, 1.00f, 1f);
+    private static final Color LINE_ERROR = new Color(1.00f, 0.48f, 0.48f, 1f);
+    private static final Color LINE_MUTED = new Color(0.72f, 0.74f, 0.80f, 1f);
 
     private static final Color BTN_BG = new Color(0.12f, 0.12f, 0.16f, 0.95f);
     private static final Color BTN_HOVER = new Color(0.18f, 0.22f, 0.30f, 0.98f);
     private static final Color BTN_BORDER = new Color(0.35f, 0.35f, 0.40f, 0.7f);
+    private static final int MAX_UI_MESSAGES = 30;
+    private static final int MAX_DISPLAY_LINES = 10;
+    private static final int MAX_DISPLAY_LINE_CHARS = 160;
+    private static final int MAX_DISPLAY_TEXT_CHARS = 1400;
 
     private final Agent agent;
     private final List<Msg> messages = new ArrayList<>();
@@ -69,9 +86,11 @@ public class ChatOverlay {
 
     private volatile boolean streaming = false;
     private final StringBuilder streamBuf = new StringBuilder();
+    private int streamingMessageIndex = -1;
 
     private boolean escHeld, enterHeld, vHeld, bsHeld, ctrlEnterHeld;
     private long lastBs = 0;
+    private volatile boolean settingsDialogOpen = false;
 
     // Drag state
     private boolean dragging = false;
@@ -80,8 +99,8 @@ public class ChatOverlay {
 
     public ChatOverlay(Agent agent) {
         this.agent = agent;
-        addSys("STS Agent Ready - F8 to toggle");
-        addSys("[Play] = AI plays, [Analyze] = advice");
+        addSys("AI助手已就绪 - F8切换面板");
+        addSys("[Play] 自动爬塔  [Analyze] 状态分析  [Ctrl+Enter] 中文输入  [设置] AI参数");
     }
 
     public void show() { visible = true; focused = true; scroll = 0; }
@@ -213,7 +232,7 @@ public class ChatOverlay {
             else if (hoverBtn == 1) analyze();
             else if (hoverBtn == 2) tip();
             else if (hoverBtn == 3) clear();
-            else if (hoverBtn == 4) openCJK();
+            else if (hoverBtn == 4) openSettings();
         }
 
         float msgBot = btnY + btnH + PAD;
@@ -297,14 +316,13 @@ public class ChatOverlay {
         float maxW = WIDTH - PAD * 5;
         float msgGap = 10f * Settings.scale;
 
-        // Prepare all messages and calculate total height
-        List<List<String>> allLines = new ArrayList<>();
+        // 先将每条消息展开为“逻辑行 + 物理换行”，避免一大段文本挤在一起
+        List<List<DisplayLine>> allLines = new ArrayList<>();
         List<Float> msgHeights = new ArrayList<>();
         float totalHeight = 0;
 
         for (Msg m : messages) {
-            String text = cleanMarkdown(m.prefix + m.text);
-            List<String> lines = wrapText(text, maxW);
+            List<DisplayLine> lines = expandMessageLines(m, maxW);
             allLines.add(lines);
             float msgH = lines.size() * lineH + PAD * 1.5f;
             msgHeights.add(msgH);
@@ -330,7 +348,7 @@ public class ChatOverlay {
 
         for (int idx = messages.size() - 1; idx >= 0; idx--) {
             Msg m = messages.get(idx);
-            List<String> lines = allLines.get(idx);
+            List<DisplayLine> lines = allLines.get(idx);
             float msgH = msgHeights.get(idx);
 
             // Skip if completely below view
@@ -349,10 +367,10 @@ public class ChatOverlay {
 
             // Draw text lines
             float ty = y + msgH - lineH * 0.7f;
-            for (String line : lines) {
+            for (DisplayLine line : lines) {
                 if (ty >= bot - lineH && ty <= top + lineH) {
-                    FontHelper.renderFontLeft(sb, FontHelper.tipBodyFont, line,
-                            windowX + PAD * 2, ty, m.color);
+                    FontHelper.renderFontLeft(sb, FontHelper.tipBodyFont, line.text,
+                            windowX + PAD * 2, ty, line.color);
                 }
                 ty -= lineH;
             }
@@ -365,10 +383,8 @@ public class ChatOverlay {
             String txt;
             synchronized (streamBuf) {
                 txt = streamBuf.toString();
-                if (txt.length() > 500) txt = "..." + txt.substring(txt.length() - 497);
             }
-            txt = cleanMarkdown("AI: " + txt);
-            List<String> lines = wrapText(txt, maxW);
+            List<DisplayLine> lines = formatForDisplay(txt, ResponseKind.AI);
             float msgH = lines.size() * lineH + PAD * 1.5f;
 
             if (y > bot - msgH && y < top) {
@@ -379,10 +395,10 @@ public class ChatOverlay {
                 drawRect(sb, windowX + PAD, y, 3f * Settings.scale, msgH, animBorder);
 
                 float ty = y + msgH - lineH * 0.7f;
-                for (String line : lines) {
+                for (DisplayLine line : lines) {
                     if (ty >= bot - lineH && ty <= top + lineH) {
-                        FontHelper.renderFontLeft(sb, FontHelper.tipBodyFont, line,
-                                windowX + PAD * 2, ty, Color.WHITE);
+                        FontHelper.renderFontLeft(sb, FontHelper.tipBodyFont, line.text,
+                                windowX + PAD * 2, ty, line.color);
                     }
                     ty -= lineH;
                 }
@@ -406,8 +422,8 @@ public class ChatOverlay {
     }
 
     private void renderBtns(SpriteBatch sb, float y) {
-        String firstLabel = agent.isRunning() ? "Stop" : "Play";
-        String[] labels = {firstLabel, "Analyze", "Tip", "Clear", "CJK"};
+        String firstLabel = agent.isRunning() ? "停止" : "游戏";
+        String[] labels = {firstLabel, "分析", "提示", "清空", "设置"};
         float btnW = (WIDTH - PAD * 6) / 5;
         float btnH = 32f * Settings.scale;
 
@@ -461,7 +477,7 @@ public class ChatOverlay {
 
         if (text.isEmpty()) {
             FontHelper.tipBodyFont.setColor(new Color(0.4f, 0.4f, 0.45f, 0.8f));
-            FontHelper.tipBodyFont.draw(sb, "Type message or use CJK button...", textX, ty);
+            FontHelper.tipBodyFont.draw(sb, "输入消息，或 Ctrl+Enter 打开中文输入...", textX, ty);
             if (showCursor) {
                 drawRect(sb, textX, y + 8f * Settings.scale, 2f * Settings.scale, h - 16f * Settings.scale, CYAN);
             }
@@ -593,14 +609,181 @@ public class ChatOverlay {
 
     // Input handling
     private void openCJK() {
-        new Thread(() -> {
-            try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
-            catch (Exception ignored) {}
-            String r = JOptionPane.showInputDialog(null, "Enter text (CJK supported):", "Input", JOptionPane.PLAIN_MESSAGE);
-            if (r != null && !r.trim().isEmpty()) {
-                Gdx.app.postRunnable(() -> input.append(r.trim()));
+        runOnSwingThread(() -> {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception e) {
+                logger.debug("Failed to apply Swing look and feel", e);
             }
-        }).start();
+
+            Window owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+            String r = JOptionPane.showInputDialog(owner, "Enter text (CJK supported):", "Input", JOptionPane.PLAIN_MESSAGE);
+            if (r != null && !r.trim().isEmpty()) {
+                postToGameThread(() -> input.append(r.trim()));
+            }
+        });
+    }
+
+    private void openSettings() {
+        if (settingsDialogOpen) {
+            return;
+        }
+        settingsDialogOpen = true;
+        runOnSwingThread(this::showSettingsDialog);
+    }
+
+    private void showSettingsDialog() {
+        final JDialog[] dialogRef = new JDialog[1];
+        try {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception e) {
+                logger.debug("Failed to apply Swing look and feel", e);
+            }
+
+            AgentConfig config = agent.getConfig();
+            JTextField baseUrlField = new JTextField(config.getLlmBaseUrl(), 34);
+            JPasswordField apiKeyField = new JPasswordField(config.getLlmApiKey(), 34);
+            JComboBox<String> modelBox = new JComboBox<>();
+            modelBox.setEditable(true);
+            modelBox.setSelectedItem(config.getLlmModel());
+
+            JLabel status = new JLabel(" ");
+            JButton fetchButton = new JButton("获取模型");
+            JButton saveButton = new JButton("保存");
+            JButton cancelButton = new JButton("取消");
+
+            JPanel panel = new JPanel(new GridBagLayout());
+            panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(4, 4, 4, 4);
+            gbc.fill = GridBagConstraints.HORIZONTAL;
+            gbc.gridx = 0;
+            gbc.gridy = 0;
+            panel.add(new JLabel("Endpoint"), gbc);
+            gbc.gridx = 1;
+            panel.add(baseUrlField, gbc);
+            gbc.gridx = 0;
+            gbc.gridy++;
+            panel.add(new JLabel("API Key"), gbc);
+            gbc.gridx = 1;
+            panel.add(apiKeyField, gbc);
+            gbc.gridx = 0;
+            gbc.gridy++;
+            panel.add(new JLabel("Model"), gbc);
+            gbc.gridx = 1;
+            panel.add(modelBox, gbc);
+            gbc.gridx = 1;
+            gbc.gridy++;
+            JPanel buttonRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            buttonRow.add(fetchButton);
+            buttonRow.add(saveButton);
+            buttonRow.add(cancelButton);
+            panel.add(buttonRow, gbc);
+            gbc.gridy++;
+            panel.add(status, gbc);
+
+            Window owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+            JDialog dialog = new JDialog(owner, "AI 设置", Dialog.ModalityType.APPLICATION_MODAL);
+            dialogRef[0] = dialog;
+            dialog.setContentPane(panel);
+            dialog.setAlwaysOnTop(true);
+            dialog.setResizable(false);
+            dialog.pack();
+            dialog.setLocationRelativeTo(owner);
+            dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+
+            fetchButton.addActionListener(e -> {
+                status.setText("正在获取模型...");
+                fetchButton.setEnabled(false);
+                String baseUrl = baseUrlField.getText().trim();
+                String apiKey = new String(apiKeyField.getPassword()).trim();
+                agent.fetchAvailableModels(baseUrl, apiKey).whenComplete((models, error) -> {
+                    runOnSwingThread(() -> {
+                        fetchButton.setEnabled(true);
+                        if (error != null) {
+                            status.setText("获取失败: " + formatThrowable(error));
+                            return;
+                        }
+                        modelBox.removeAllItems();
+                        if (models != null && !models.isEmpty()) {
+                            for (String model : models) {
+                                modelBox.addItem(model);
+                            }
+                            String currentModel = config.getLlmModel();
+                            if (currentModel != null && !currentModel.trim().isEmpty()) {
+                                modelBox.setSelectedItem(currentModel.trim());
+                            } else {
+                                modelBox.setSelectedItem(models.get(0));
+                            }
+                            status.setText("已获取 " + models.size() + " 个模型");
+                        } else {
+                            modelBox.setSelectedItem(config.getLlmModel());
+                            status.setText("未返回模型列表");
+                        }
+                    });
+                });
+            });
+
+            saveButton.addActionListener(e -> {
+                String baseUrl = baseUrlField.getText().trim();
+                String apiKey = new String(apiKeyField.getPassword()).trim();
+                Object modelItem = modelBox.getEditor().getItem();
+                String model = modelItem != null ? modelItem.toString().trim() : "";
+                agent.updateLlmConfig(baseUrl, apiKey, model);
+                postToGameThread(() -> addSys("AI设置已保存"));
+                dialog.dispose();
+            });
+
+            cancelButton.addActionListener(e -> dialog.dispose());
+
+            dialog.setVisible(true);
+        } catch (Exception e) {
+            logger.error("Failed to open AI settings dialog", e);
+            postToGameThread(() -> addSys("AI设置打开失败: " + formatThrowable(e)));
+        } finally {
+            if (dialogRef[0] != null) {
+                dialogRef[0].dispose();
+            }
+            settingsDialogOpen = false;
+        }
+    }
+
+    private void runOnSwingThread(Runnable runnable) {
+        if (runnable == null) {
+            return;
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            runnable.run();
+        } else {
+            SwingUtilities.invokeLater(runnable);
+        }
+    }
+
+    private void postToGameThread(Runnable runnable) {
+        if (runnable == null) {
+            return;
+        }
+        if (Gdx.app != null) {
+            Gdx.app.postRunnable(runnable);
+        } else {
+            runnable.run();
+        }
+    }
+
+    private String formatThrowable(Throwable throwable) {
+        if (throwable == null) {
+            return "未知错误";
+        }
+        Throwable root = throwable;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        String message = root.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            message = root.getClass().getSimpleName();
+        }
+        return message;
     }
 
     private void paste() {
@@ -615,7 +798,7 @@ public class ChatOverlay {
         if (text.isEmpty()) return;
         if (text.startsWith("/")) {
             String cmd = text.toLowerCase();
-            if (cmd.equals("/help") || cmd.equals("/h")) addSys("Commands: /analyze /tip /clear /help");
+            if (cmd.equals("/help") || cmd.equals("/h")) addSys("命令：/analyze 分析 /tip 提示 /clear 清空 /help 帮助");
             else if (cmd.equals("/analyze") || cmd.equals("/a")) analyze();
             else if (cmd.equals("/tip") || cmd.equals("/t")) tip();
             else if (cmd.equals("/clear") || cmd.equals("/c")) clear();
@@ -628,25 +811,34 @@ public class ChatOverlay {
 
     private void analyze() {
         if (streaming) return;
-        addSys("Analyzing game state...");
+        addSys("正在分析游戏状态...");
         streaming = true;
         synchronized (streamBuf) { streamBuf.setLength(0); }
+        streamingMessageIndex = -1;
 
         agent.analyze(
             chunk -> { synchronized (streamBuf) { streamBuf.append(chunk); } },
             () -> {
                 String r;
                 synchronized (streamBuf) { r = streamBuf.toString(); streamBuf.setLength(0); }
-                Gdx.app.postRunnable(() -> { addAI(r); streaming = false; scroll = 0; });
+                final List<DisplayLine> display = formatForDisplay(r, ResponseKind.AI);
+                Gdx.app.postRunnable(() -> {
+                    replaceStreamingMessage(display, ResponseKind.AI);
+                    streaming = false;
+                    scroll = 0;
+                });
             }
         );
     }
 
     private void tip() {
         if (streaming) return;
-        addSys("Getting combat tip...");
+        addSys("获取战斗提示...");
         agent.getQuickTip().thenAccept(t ->
-            Gdx.app.postRunnable(() -> { addAI(t); scroll = 0; })
+            Gdx.app.postRunnable(() -> {
+                addAI(t);
+                scroll = 0;
+            })
         );
     }
 
@@ -654,40 +846,27 @@ public class ChatOverlay {
         if (streaming || agent.isRunning()) {
             if (agent.isRunning()) {
                 agent.stop();
-                addSys("Stopping agent...");
+                addSys("正在停止AI...");
             }
             return;
         }
-        addSys("AI Agent starting...");
+        addSys("AI开始游戏...");
         streaming = true;
         synchronized (streamBuf) { streamBuf.setLength(0); }
+        streamingMessageIndex = -1;
 
         agent.play(
             chunk -> {
                 synchronized (streamBuf) { streamBuf.append(chunk); }
-                String current;
-                synchronized (streamBuf) { current = streamBuf.toString(); }
-                if (current.length() > 0) {
-                    final String display = current;
-                    Gdx.app.postRunnable(() -> {
-                        if (!messages.isEmpty() && messages.get(messages.size() - 1).prefix.equals("AI: ")) {
-                            messages.remove(messages.size() - 1);
-                        }
-                        addAI(display);
-                    });
-                }
             },
             () -> {
                 String r;
                 synchronized (streamBuf) { r = streamBuf.toString(); streamBuf.setLength(0); }
                 Gdx.app.postRunnable(() -> {
                     if (!r.isEmpty()) {
-                        if (!messages.isEmpty() && messages.get(messages.size() - 1).prefix.equals("AI: ")) {
-                            messages.remove(messages.size() - 1);
-                        }
-                        addAI(r);
+                        replaceStreamingMessage(formatForDisplay(r, ResponseKind.AI), ResponseKind.AI);
                     }
-                    addSys("Agent finished");
+                    addSys("AI完成操作");
                     streaming = false;
                     scroll = 0;
                 });
@@ -699,33 +878,274 @@ public class ChatOverlay {
         messages.clear();
         agent.clearChatHistory();  // Also clear LLM conversation history
         scroll = 0;
-        addSys("Chat cleared");
+        addSys("聊天已清空");
     }
 
     private void ask(String q) {
         if (streaming) return;
         streaming = true;
         synchronized (streamBuf) { streamBuf.setLength(0); }
+        streamingMessageIndex = -1;
 
         agent.chat(q,
             chunk -> { synchronized (streamBuf) { streamBuf.append(chunk); } },
             () -> {
                 String r;
                 synchronized (streamBuf) { r = streamBuf.toString(); streamBuf.setLength(0); }
-                Gdx.app.postRunnable(() -> { addAI(r); streaming = false; scroll = 0; });
+                final List<DisplayLine> display = formatForDisplay(r, ResponseKind.AI);
+                Gdx.app.postRunnable(() -> {
+                    replaceStreamingMessage(display, ResponseKind.AI);
+                    streaming = false;
+                    scroll = 0;
+                });
             }
         );
     }
 
-    private void addUser(String t) { add("You: ", t, USER_BG, USER_BORDER, Color.WHITE); }
-    private void addAI(String t) { add("AI: ", t, AI_BG, AI_BORDER, Color.WHITE); }
-    private void addSys(String t) { add("", t, SYS_BG, SYS_BORDER, GOLD); }
+    private void addUser(String t) { addMessage(prefixMessage("You:", t, USER_BG, USER_BORDER, LINE_NEUTRAL, ResponseKind.USER)); }
+    private void addAI(String t) { addAI(formatForDisplay(t, ResponseKind.AI)); }
+    private void addAI(List<DisplayLine> lines) { addMessage(new Msg("AI:", lines, AI_BG, AI_BORDER)); }
+    private void addSys(String t) { addMessage(prefixMessage("", t, SYS_BG, SYS_BORDER, LINE_IMPORTANT, ResponseKind.SYSTEM)); }
 
-    private void add(String prefix, String text, Color bg, Color border, Color color) {
-        if (text == null || text.isEmpty()) return;
-        messages.add(new Msg(prefix, text.trim(), bg, border, color));
-        while (messages.size() > 50) messages.remove(0);
+    private Msg prefixMessage(String prefix, String text, Color bg, Color border, Color color, ResponseKind kind) {
+        List<DisplayLine> lines = splitToLines(prefix, text, color, kind);
+        return new Msg(prefix, lines, bg, border);
+    }
+
+    private List<DisplayLine> formatForDisplay(String text, ResponseKind kind) {
+        if (text == null) {
+            return Collections.emptyList();
+        }
+
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        String normalized = summarizeResponse(trimmed);
+        List<DisplayLine> lines = splitToLines(kind == ResponseKind.SYSTEM ? "" : "AI:", normalized, defaultColorFor(kind), kind);
+        if (lines.size() > MAX_DISPLAY_LINES) {
+            List<DisplayLine> clipped = new ArrayList<>(lines.subList(0, MAX_DISPLAY_LINES));
+            clipped.add(new DisplayLine("…", LINE_MUTED, kind, Importance.LOW));
+            return clipped;
+        }
+        return lines;
+    }
+
+    private String summarizeResponse(String text) {
+        if (text.startsWith("{") || text.startsWith("[")) {
+            try {
+                JsonElement element = new JsonParser().parse(text);
+                if (element.isJsonObject()) {
+                    return summarizeJson(element.getAsJsonObject());
+                }
+                if (element.isJsonArray()) {
+                    return "列表项数: " + element.getAsJsonArray().size();
+                }
+            } catch (Exception ignored) {
+                // fall through to plain text
+            }
+        }
+        if (isErrorText(text)) {
+            return "错误: " + stripErrorPrefix(text);
+        }
+        return text.length() > MAX_DISPLAY_TEXT_CHARS ? text.substring(0, MAX_DISPLAY_TEXT_CHARS) + "..." : text;
+    }
+
+    private String summarizeJson(JsonObject obj) {
+        if (obj.has("error")) {
+            return "错误: " + safeJsonValue(obj.get("error"));
+        }
+        if (obj.has("message")) {
+            String message = safeJsonValue(obj.get("message"));
+            if (obj.has("success") && !obj.get("success").getAsBoolean()) {
+                return "失败: " + message;
+            }
+            return message;
+        }
+        if (obj.has("screen_type")) {
+            StringBuilder sb = new StringBuilder("界面: ").append(safeJsonValue(obj.get("screen_type")));
+            if (obj.has("choices") && obj.get("choices").isJsonArray()) {
+                sb.append(" | 选项数: ").append(obj.getAsJsonArray("choices").size());
+            }
+            return sb.toString();
+        }
+        if (obj.has("data") && obj.get("data").isJsonArray()) {
+            return "模型数: " + obj.getAsJsonArray("data").size();
+        }
+        if (obj.has("choices") && obj.get("choices").isJsonArray()) {
+            return "选项数: " + obj.getAsJsonArray("choices").size();
+        }
+        if (obj.has("result")) {
+            JsonElement result = obj.get("result");
+            if (result.isJsonObject()) {
+                return summarizeJson(result.getAsJsonObject());
+            }
+            if (result.isJsonArray()) {
+                return "结果项数: " + result.getAsJsonArray().size();
+            }
+            return safeJsonValue(result);
+        }
+        return obj.toString().length() > MAX_DISPLAY_TEXT_CHARS ? obj.toString().substring(0, MAX_DISPLAY_TEXT_CHARS) + "..." : obj.toString();
+    }
+
+    private String safeJsonValue(JsonElement element) {
+        if (element == null || element.isJsonNull()) {
+            return "";
+        }
+        try {
+            return element.getAsString();
+        } catch (Exception e) {
+            return element.toString();
+        }
+    }
+
+    private List<DisplayLine> splitToLines(String prefix, String text, Color defaultColor, ResponseKind kind) {
+        List<DisplayLine> lines = new ArrayList<>();
+        String sanitized = normalizeText(text);
+        String[] rawLines = sanitized.split("\\n", -1);
+        for (String rawLine : rawLines) {
+            String line = rawLine == null ? "" : rawLine.trim();
+            if (line.isEmpty()) {
+                lines.add(new DisplayLine(" ", defaultColor, kind, Importance.LOW));
+                continue;
+            }
+            String full = prefix == null || prefix.isEmpty() ? line : prefix + " " + line;
+            List<String> wrapped = wrapText(full, WIDTH - PAD * 5);
+            if (wrapped.isEmpty()) {
+                wrapped = Collections.singletonList(full);
+            }
+            for (String item : wrapped) {
+                String clean = clampLine(item);
+                lines.add(new DisplayLine(clean, colorForLine(clean, defaultColor, kind), kind, importanceForLine(clean)));
+            }
+        }
+        return lines;
+    }
+
+    private String normalizeText(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replace("\r\n", "\n").replace('\r', '\n');
+    }
+
+    private String clampLine(String line) {
+        if (line == null) {
+            return "";
+        }
+        String cleaned = cleanMarkdown(line).trim();
+        if (cleaned.length() <= MAX_DISPLAY_LINE_CHARS) {
+            return cleaned;
+        }
+        return cleaned.substring(0, MAX_DISPLAY_LINE_CHARS) + "...";
+    }
+
+    private Color defaultColorFor(ResponseKind kind) {
+        if (kind == ResponseKind.ERROR) {
+            return LINE_ERROR;
+        }
+        if (kind == ResponseKind.SYSTEM) {
+            return LINE_IMPORTANT;
+        }
+        return LINE_NEUTRAL;
+    }
+
+    private Color colorForLine(String line, Color fallback, ResponseKind kind) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        if (isErrorText(line) || lower.contains("失败") || lower.contains("错误") || lower.contains("error")) {
+            return LINE_ERROR;
+        }
+        if (lower.contains("关键") || lower.contains("优先") || lower.contains("重要") || lower.contains("boss") || lower.contains("精英")) {
+            return LINE_IMPORTANT;
+        }
+        if (lower.contains("完成") || lower.contains("成功") || lower.contains("推荐") || lower.contains("提升") || lower.contains("继续")) {
+            return LINE_SUCCESS;
+        }
+        if (kind == ResponseKind.ERROR) {
+            return LINE_ERROR;
+        }
+        return fallback;
+    }
+
+    private Importance importanceForLine(String line) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        if (isErrorText(line) || lower.contains("失败") || lower.contains("错误") || lower.contains("error")) {
+            return Importance.HIGH;
+        }
+        if (lower.contains("关键") || lower.contains("优先") || lower.contains("重要") || lower.contains("boss") || lower.contains("精英")) {
+            return Importance.HIGH;
+        }
+        if (lower.contains("完成") || lower.contains("成功") || lower.contains("推荐") || lower.contains("提升")) {
+            return Importance.MEDIUM;
+        }
+        return Importance.LOW;
+    }
+
+    private boolean isErrorText(String text) {
+        if (text == null) {
+            return false;
+        }
+        String trimmed = text.trim();
+        return trimmed.startsWith("Error:")
+                || trimmed.startsWith("[Error")
+                || trimmed.startsWith("错误:")
+                || trimmed.startsWith("失败:")
+                || trimmed.contains("LLM API error");
+    }
+
+    private String stripErrorPrefix(String text) {
+        String cleaned = text == null ? "" : text.trim();
+        cleaned = cleaned.replaceFirst("^\\[?Error:?\\]?\\s*", "");
+        cleaned = cleaned.replaceFirst("^错误:?\\s*", "");
+        cleaned = cleaned.replaceFirst("^失败:?\\s*", "");
+        return cleaned;
+    }
+
+    private void addMessage(Msg message) {
+        if (message == null || message.lines.isEmpty()) {
+            return;
+        }
+        messages.add(message);
+        while (messages.size() > MAX_UI_MESSAGES) {
+            messages.remove(0);
+        }
         scroll = 0;
+    }
+
+    private void replaceStreamingMessage(List<DisplayLine> lines, ResponseKind kind) {
+        Msg next = new Msg(kind == ResponseKind.ERROR ? "错误:" : "AI:", lines, kind == ResponseKind.ERROR ? AI_BG : AI_BG, kind == ResponseKind.ERROR ? AI_BORDER : AI_BORDER);
+        if (streamingMessageIndex >= 0 && streamingMessageIndex < messages.size()) {
+            messages.set(streamingMessageIndex, next);
+            return;
+        }
+        messages.add(next);
+        streamingMessageIndex = messages.size() - 1;
+        while (messages.size() > MAX_UI_MESSAGES) {
+            messages.remove(0);
+            streamingMessageIndex = Math.max(-1, streamingMessageIndex - 1);
+        }
+    }
+
+    private List<DisplayLine> expandMessageLines(Msg message, float maxW) {
+        List<DisplayLine> result = new ArrayList<>();
+        String prefix = message.prefix == null ? "" : message.prefix.trim();
+        for (DisplayLine entry : message.lines) {
+            String base = entry.text == null ? "" : entry.text;
+            String lineText = prefix.isEmpty() ? base : prefix + " " + base;
+            List<String> wrapped = wrapText(cleanMarkdown(lineText), maxW);
+            if (wrapped.isEmpty()) {
+                wrapped = Collections.singletonList("");
+            }
+            for (String wrappedLine : wrapped) {
+                String clean = clampLine(wrappedLine);
+                result.add(new DisplayLine(clean, entry.color, entry.kind, entry.importance));
+            }
+        }
+        if (result.isEmpty()) {
+            result.add(new DisplayLine("", LINE_NEUTRAL, ResponseKind.SYSTEM, Importance.LOW));
+        }
+        return result;
     }
 
     public void triggerAnalysis() {
@@ -733,11 +1153,44 @@ public class ChatOverlay {
         analyze();
     }
 
+    private enum ResponseKind {
+        AI,
+        SYSTEM,
+        ERROR,
+        USER
+    }
+
+    private enum Importance {
+        LOW,
+        MEDIUM,
+        HIGH
+    }
+
+    private static class DisplayLine {
+        final String text;
+        final Color color;
+        final ResponseKind kind;
+        final Importance importance;
+
+        DisplayLine(String text, Color color, ResponseKind kind, Importance importance) {
+            this.text = text;
+            this.color = color;
+            this.kind = kind;
+            this.importance = importance;
+        }
+    }
+
     private static class Msg {
-        final String prefix, text;
-        final Color bg, border, color;
-        Msg(String p, String t, Color bg, Color border, Color c) {
-            this.prefix = p; this.text = t; this.bg = bg; this.border = border; this.color = c;
+        final String prefix;
+        final List<DisplayLine> lines;
+        final Color bg;
+        final Color border;
+
+        Msg(String prefix, List<DisplayLine> lines, Color bg, Color border) {
+            this.prefix = prefix;
+            this.lines = lines;
+            this.bg = bg;
+            this.border = border;
         }
     }
 }

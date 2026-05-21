@@ -2,52 +2,60 @@
 
 LLM-powered AI assistant mod for Slay the Spire.
 
-## Features
+## Overview
 
-- **AI Chat Overlay** - In-game draggable chat window for interacting with LLM
-- **Game State Analysis** - AI reads game state directly and provides strategic advice
-- **Autonomous Play** - Let AI play the game for you (requires MCPTheSpire)
-- **Conversation Memory** - Chat history with automatic summarization
-- **OpenAI Compatible** - Works with any OpenAI-compatible API (OpenAI, Claude, local models, etc.)
+- AI chat overlay inside the game
+- Game state analysis and play suggestions
+- Autonomous play through MCPTheSpire
+- Short-term chat history plus run memory
+- OpenAI-compatible endpoint support
+
+## Public Notes
+
+- The repository does not contain real API keys.
+- `Endpoint` can be a full OpenAI-compatible URL or just a host name.
+- `API Key` and `Model` are configured locally in game.
+- If you use a custom provider, keep the URL and key private.
+- Your settings are saved by the mod into the game's `preferences/STSAgent/config.properties` file.
+- The default memory path is relative to your home directory, not the repository.
+- Relative paths entered in the settings are normalized before they are saved.
 
 ## Requirements
 
 - Slay the Spire
 - [ModTheSpire](https://github.com/kiooeht/ModTheSpire)
 - [BaseMod](https://github.com/daviscook477/BaseMod)
-- [MCPTheSpire](https://github.com/ifree/MCPTheSpire) (optional, for autonomous play mode)
+- [MCPTheSpire](https://github.com/ifree/MCPTheSpire) for autonomous play
 - Java 8+
 - Maven 3.x
 
-## Installation
+## Install
 
-### 1. Build the mod
+### Build
 
 ```bash
-# Clone the repository
-cd STSAgent
-
-# Build (requires lib/ folder with game JARs)
 mvn package
 ```
 
-The built JAR will be automatically copied to `../_ModTheSpire/mods/STSAgent.jar`.
+The built jar is copied to `../_ModTheSpire/mods/STSAgent.jar`.
 
-### 2. Configure API Key
+### Configure
 
-First launch will create config file at:
-```
+The first launch creates:
+
+```text
 SlayTheSpire/preferences/STSAgent/config.properties
 ```
 
-Edit and add your API key:
+Use placeholder values like this:
+
 ```properties
+llm.baseUrl=https://your-openai-compatible-endpoint/v1
 llm.apiKey=sk-your-api-key-here
+llm.model=your-model-name
 ```
 
-### 3. Launch the game
-
-Launch Slay the Spire via ModTheSpire with STSAgent enabled.
+The in-game Settings dialog can also edit endpoint, key, and model.
 
 ## Usage
 
@@ -55,164 +63,109 @@ Launch Slay the Spire via ModTheSpire with STSAgent enabled.
 
 | Key | Action |
 |-----|--------|
-| **F8** | Toggle chat overlay |
-| **F9** | Quick analyze current state |
-
-### Chat Commands
-
-| Command | Description |
-|---------|-------------|
-| `/analyze` or `/a` | Analyze current game state |
-| `/tip` or `/t` | Get quick combat suggestion |
-| `/clear` or `/c` | Clear chat history |
-| `/help` or `/h` | Show available commands |
+| F8 | Toggle chat overlay |
+| F9 | Quick analyze current state |
 
 ### Buttons
 
 | Button | Description |
 |--------|-------------|
-| **Play** | Start autonomous AI play (requires MCPTheSpire) |
-| **Analyze** | Get detailed strategic analysis |
-| **Tip** | Quick combat suggestion (1-2 sentences) |
-| **Clear** | Clear chat and conversation history |
-| **CJK** | Open text input dialog (for Chinese/Japanese/Korean input) |
+| Play | Start autonomous play |
+| Analyze | Get detailed strategic analysis |
+| Tip | Get a short combat suggestion |
+| Clear | Clear chat and memory |
+| Settings | Open AI settings |
+| CJK | Open the text input dialog |
 
-### Chat Features
+### AI Response Display
 
-- Type messages directly and press Enter to send
-- Ctrl+V to paste text
-- Scroll mouse wheel to view message history
-- Drag the window header to reposition
+- Responses are rendered line by line
+- Scene-specific decisions use different colors
+- Important decisions can be highlighted in white, green, or purple
+- Long model output is shortened to keep the overlay readable
+- Model errors stop retrying and are shown directly
 
 ## Configuration
 
-Config file: `SlayTheSpire/preferences/STSAgent/config.properties`
-
 ```properties
-# LLM Configuration
-llm.apiKey=                              # Required: Your API key
-llm.baseUrl=https://api.openai.com/v1   # API endpoint
-llm.model=gpt-4o-mini                    # Model name
+# LLM
+llm.apiKey=
+llm.baseUrl=https://api.openai.com/v1
+llm.model=gpt-5.5
 
-# MCP Configuration (for Play mode)
-mcp.serverUrl=http://127.0.0.1:8080     # MCPTheSpire server URL
+# MCP
+mcp.serverUrl=http://127.0.0.1:8080
 
-# UI Configuration
-ui.overlayOpacity=0.85                   # Chat window opacity
+# UI
+ui.overlayOpacity=0.85
 
-# Hotkeys (key codes or names like F8, F9)
-hotkey.toggle=131                        # F8
-hotkey.analyze=132                       # F9
+# Hotkeys
+hotkey.toggle=131
+hotkey.analyze=132
 
-# Prompts (use \n for newlines)
-prompt.system=...                        # Base system prompt
-prompt.analyze=...                       # Added for analyze mode
-prompt.play=...                          # Added for play mode
+# Memory
+memory.knowledgeDir=~/.stsagent/knowledge
+memory.summaryLimit=12
 ```
 
-### Using with Other LLM Providers
+## OpenAI-Compatible Providers
 
-**Claude API:**
+Examples:
+
+```properties
+llm.baseUrl=https://api.openai.com/v1
+llm.model=gpt-5.5
+```
+
 ```properties
 llm.baseUrl=https://api.anthropic.com/v1
 llm.model=claude-3-5-sonnet-20241022
-llm.apiKey=sk-ant-...
 ```
 
-**Local Models (Ollama, LM Studio, etc.):**
 ```properties
 llm.baseUrl=http://localhost:11434/v1
 llm.model=llama3.2
-llm.apiKey=dummy
 ```
 
-## Architecture
+## Build Notes
 
-```
-STSAgent/
-├── STSAgent.java              # Entry point, mod lifecycle
-├── agent/
-│   └── Agent.java             # Unified agent with analyze/play/chat modes
-├── config/
-│   └── AgentConfig.java       # Configuration management
-├── llm/
-│   ├── LLMClient.java         # OpenAI-compatible API client
-│   └── LLMMessage.java        # Chat message structures
-├── mcp/
-│   └── MCPClient.java         # MCP client for execute_actions
-├── tools/
-│   ├── BuiltinTools.java      # Tool definitions and dispatcher
-│   └── GameStateReader.java   # Direct game memory reader
-├── ui/
-│   └── ChatOverlay.java       # In-game chat UI
-└── patches/
-    └── InputPatch.java        # Hotkey handling
-```
+The mod depends on the local Slay the Spire runtime jar:
 
-### Built-in Tools
+- `desktop-1.0.jar`
+- `ModTheSpire.jar`
+- `BaseMod.jar`
 
-These tools read game state directly from memory:
+The game jar comes from the user's local Steam install. Public releases should not redistribute it.
+Normal players should use the GitHub release jar instead of rebuilding from source.
 
-| Tool | Description |
-|------|-------------|
-| `get_game_state` | Character, HP, gold, floor, act, ascension level |
-| `get_combat_state` | Energy, hand cards (with indices), enemies (with intents), buffs/debuffs |
-| `get_screen` | Current screen type, available choices, button states |
-| `get_deck` | Full deck with card details |
-| `get_relics` | Equipped relics with counters |
-| `get_potions` | Potion slots with usability |
-| `get_map` | Map nodes, current position, boss info |
+## Release
 
-### MCP Integration
+GitHub Actions release page:
 
-Play mode uses MCPTheSpire's `execute_actions` tool for game control:
-- `play_card` - Play a card (with target for attacks)
-- `end_turn` - End combat turn
-- `choose` - Select a choice option
-- `proceed` / `skip` / `cancel` / `confirm` - UI navigation
-- `use_potion` / `discard_potion` - Potion management
+`https://github.com/sikuai2333/STSAgent/releases`
 
-All indices are **1-based** (first card = 1, first enemy = 1).
+For normal use, download the release jar and drop it into ModTheSpire's mods folder.
+You do not need to rebuild the project unless you are changing the source code.
+If you only want to play, the release jar is enough.
 
-## Chat History & Summarization
+## Changelog
 
-The agent maintains conversation history across all interactions:
-- Chat messages, analyze results, tips, and play actions are all recorded
-- When history reaches 16 messages, older messages are automatically summarized
-- Summary is injected into context so AI remembers previous discussions
-- Use `/clear` to reset history
-
-## Development
-
-### Build Commands
-
-```bash
-mvn package           # Build and copy to mods folder
-mvn clean package     # Clean rebuild
-```
-
-### Dependencies
-
-Place these JARs in `../lib/`:
-- `desktop-1.0.jar` - Slay the Spire game
-- `ModTheSpire.jar` - Mod loader
-- `BaseMod.jar` - Modding library
-
-### Project Structure
-
-The mod uses:
-- **OkHttp** for HTTP requests to LLM API
-- **Gson** for JSON parsing
-- **SpirePatch** for game hooks
-- **LibGDX** for UI rendering
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
 MIT License
+
+## Third-Party Notes
+
+- This project itself is MIT licensed.
+- ModTheSpire, BaseMod, and MCPTheSpire are permissive upstream projects.
+- Keep upstream license and copyright notices when redistributing.
+- Do not bundle the Slay the Spire game executable or assets.
 
 ## Acknowledgments
 
 - [Slay the Spire](https://www.megacrit.com/) by Mega Crit Games
 - [ModTheSpire](https://github.com/kiooeht/ModTheSpire)
 - [BaseMod](https://github.com/daviscook477/BaseMod)
-- [MCPTheSpire](https://github.com/ifree/MCPTheSpire) for game control integration
+- [MCPTheSpire](https://github.com/ifree/MCPTheSpire)

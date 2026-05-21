@@ -169,7 +169,8 @@ public class MCPClient {
                 "proceed, skip, cancel, confirm, " +
                 "use_potion(potion_slot, target_index?), " +
                 "discard_potion(potion_slot), " +
-                "select_cards(drop:[cards] OR keep:[cards]). " +
+                "select_cards(drop:[cards] OR keep:[cards]), " +
+                "start_game(character, ascension?), continue_game, abandon_run, save_game. " +
                 "Example: [{\"action\":\"play_card\",\"card_name\":\"Bash\",\"target_index\":1},{\"action\":\"end_turn\"}]"
         );
 

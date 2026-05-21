@@ -15,8 +15,8 @@
         <maven.compiler.target>1.8</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <SlayTheSpire.version>01-27-2020</SlayTheSpire.version>
-        <ModTheSpire.version>3.15.0</ModTheSpire.version>
-        <BaseMod.version>5.17.0</BaseMod.version>
+        <ModTheSpire.version>3.6.3</ModTheSpire.version>
+        <BaseMod.version>5.5.0</BaseMod.version>
     </properties>
 
     <dependencies>

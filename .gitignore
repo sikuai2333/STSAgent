@@ -2,6 +2,7 @@
 target/
 *.jar
 !src/main/resources/**/*.jar
+META-INF/
 
 # IDE
 .idea/

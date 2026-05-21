@@ -1,5 +1,6 @@
 package stsagent.tools;
 
+import basemod.ReflectionHacks;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.megacrit.cardcrawl.cards.AbstractCard;
@@ -8,13 +9,19 @@ import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
 import com.megacrit.cardcrawl.map.MapRoomNode;
 import com.megacrit.cardcrawl.monsters.AbstractMonster;
 import com.megacrit.cardcrawl.monsters.MonsterGroup;
+import com.megacrit.cardcrawl.rooms.RestRoom;
 import com.megacrit.cardcrawl.potions.AbstractPotion;
 import com.megacrit.cardcrawl.potions.PotionSlot;
 import com.megacrit.cardcrawl.powers.AbstractPower;
 import com.megacrit.cardcrawl.relics.AbstractRelic;
 import com.megacrit.cardcrawl.rooms.AbstractRoom;
+import com.megacrit.cardcrawl.rooms.CampfireUI;
+import com.megacrit.cardcrawl.rooms.RestRoom;
+import com.megacrit.cardcrawl.screens.CardRewardScreen;
 import com.megacrit.cardcrawl.screens.select.GridCardSelectScreen;
 import com.megacrit.cardcrawl.ui.buttons.GridSelectConfirmButton;
+import com.megacrit.cardcrawl.ui.buttons.SkipCardButton;
+import com.megacrit.cardcrawl.ui.campfire.AbstractCampfireOption;
 import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -44,6 +51,36 @@ public class GameStateReader {
             return room != null &&
                    room.phase == AbstractRoom.RoomPhase.COMBAT &&
                    !AbstractDungeon.isScreenUp;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Check if the game is over (death or victory screen).
+     */
+    public boolean isGameOver() {
+        try {
+            if (!isInGame()) {
+                // Check if we're on char select (main menu after game over)
+                return com.megacrit.cardcrawl.core.CardCrawlGame.mode ==
+                       com.megacrit.cardcrawl.core.CardCrawlGame.GameMode.CHAR_SELECT;
+            }
+            return AbstractDungeon.screen == AbstractDungeon.CurrentScreen.DEATH ||
+                   AbstractDungeon.screen == AbstractDungeon.CurrentScreen.VICTORY ||
+                   AbstractDungeon.screen == AbstractDungeon.CurrentScreen.UNLOCK;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Check if we're at the main menu (not in dungeon).
+     */
+    public boolean isMainMenu() {
+        try {
+            return com.megacrit.cardcrawl.core.CardCrawlGame.mode ==
+                   com.megacrit.cardcrawl.core.CardCrawlGame.GameMode.CHAR_SELECT;
         } catch (Exception e) {
             return false;
         }
@@ -197,6 +234,7 @@ public class GameStateReader {
             AbstractRoom room = AbstractDungeon.getCurrRoom();
             if (room != null) {
                 state.put("room_phase", room.phase.toString());
+                state.put("room_type", room.getClass().getSimpleName());
             }
 
             // Choices (if available)
@@ -216,6 +254,7 @@ public class GameStateReader {
             state.put("can_proceed", isProceedAvailable());
             state.put("can_skip", isSkipAvailable());
             state.put("can_cancel", isCancelAvailable());
+            state.put("screen_state", getScreenState());
 
             return gson.toJson(state);
         } catch (Exception e) {
@@ -388,20 +427,30 @@ public class GameStateReader {
 
     // ========== Helper Methods ==========
 
-    private String getScreenType() {
+    public String getScreenType() {
         try {
             if (!isInGame()) return "MAIN_MENU";
-
-            if (AbstractDungeon.screen != null) {
-                return AbstractDungeon.screen.name();
-            }
 
             if (isInCombat()) {
                 return "COMBAT";
             }
 
             AbstractRoom room = AbstractDungeon.getCurrRoom();
+            if (room != null && room.phase == AbstractRoom.RoomPhase.COMPLETE) {
+                return "GAME_OVER";
+            }
+
+            if (AbstractDungeon.screen != null) {
+                if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.UNLOCK) {
+                    return "GAME_OVER";
+                }
+                return AbstractDungeon.screen.name();
+            }
+
             if (room != null) {
+                if (room instanceof RestRoom) {
+                    return "REST";
+                }
                 return room.phase.toString();
             }
 
@@ -476,6 +525,26 @@ public class GameStateReader {
                     }
                 }
             }
+            // Event / Neow / shrine event
+            else if (AbstractDungeon.getCurrRoom().event != null) {
+                if (AbstractDungeon.getCurrRoom().event.imageEventText != null &&
+                        AbstractDungeon.getCurrRoom().event.imageEventText.optionList != null) {
+                    for (com.megacrit.cardcrawl.ui.buttons.LargeDialogOptionButton button :
+                            AbstractDungeon.getCurrRoom().event.imageEventText.optionList) {
+                        if (!button.isDisabled) {
+                            choices.add(removeTextFormatting(button.msg));
+                        }
+                    }
+                } else if (AbstractDungeon.getCurrRoom().event.roomEventText != null &&
+                        AbstractDungeon.getCurrRoom().event.roomEventText.optionList != null) {
+                    for (com.megacrit.cardcrawl.ui.buttons.LargeDialogOptionButton button :
+                            AbstractDungeon.getCurrRoom().event.roomEventText.optionList) {
+                        if (!button.isDisabled) {
+                            choices.add(removeTextFormatting(button.msg));
+                        }
+                    }
+                }
+            }
             // Combat reward screen
             else if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.COMBAT_REWARD) {
                 if (AbstractDungeon.combatRewardScreen != null &&
@@ -527,14 +596,176 @@ public class GameStateReader {
             // Shop screen
             else if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.SHOP) {
                 if (AbstractDungeon.shopScreen != null) {
-                    // Shop has cards, relics, potions - simplified
-                    choices.add("(Shop items available)");
+                    for (AbstractCard card : AbstractDungeon.shopScreen.coloredCards) {
+                        choices.add(card.name);
+                    }
+                    for (AbstractCard card : AbstractDungeon.shopScreen.colorlessCards) {
+                        choices.add(card.name);
+                    }
                 }
             }
         } catch (Exception e) {
             logger.error("Error getting choices", e);
         }
         return choices;
+    }
+
+    private HashMap<String, Object> getScreenState() {
+        HashMap<String, Object> state = new HashMap<>();
+        try {
+            if (!isInGame()) {
+                state.put("screen_type", "MAIN_MENU");
+                return state;
+            }
+
+            AbstractRoom room = AbstractDungeon.getCurrRoom();
+            if (room != null) {
+                state.put("room_type", room.getClass().getSimpleName());
+            }
+
+            if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.MAP) {
+                MapRoomNode currentNode = AbstractDungeon.currMapNode;
+                if (currentNode != null) {
+                    state.put("current_node", currentNode.getRoomSymbol(true));
+                    state.put("current_x", currentNode.x);
+                    state.put("current_y", currentNode.y);
+                }
+            } else if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.CARD_REWARD) {
+                state.put("skip_available", isCardRewardSkipAvailable());
+            } else if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.COMBAT_REWARD) {
+                state.put("reward_count", AbstractDungeon.combatRewardScreen.rewards.size());
+            } else if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.SHOP) {
+                state.put("shop_open", true);
+            } else if (AbstractDungeon.screen == AbstractDungeon.CurrentScreen.GRID) {
+                state.put("confirm_available", isGridScreenConfirmAvailable());
+                state.put("cancel_available", isGridScreenCancelAvailable());
+            } else if (room instanceof RestRoom) {
+                state.put("rest_options", getRestRoomChoices());
+            } else if (room != null && room.event != null) {
+                state.put("event_name", room.event.getClass().getSimpleName());
+            }
+        } catch (Exception e) {
+            logger.debug("Error building screen state", e);
+        }
+        return state;
+    }
+
+    private boolean isCardRewardSkipAvailable() {
+        try {
+            if (AbstractDungeon.screen != AbstractDungeon.CurrentScreen.CARD_REWARD ||
+                    AbstractDungeon.cardRewardScreen == null) {
+                return false;
+            }
+            SkipCardButton skipButton = (SkipCardButton) ReflectionHacks.getPrivate(
+                    AbstractDungeon.cardRewardScreen,
+                    CardRewardScreen.class,
+                    "skipButton"
+            );
+            return skipButton != null && !((boolean) ReflectionHacks.getPrivate(
+                    skipButton,
+                    SkipCardButton.class,
+                    "isHidden"
+            ));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isGridScreenConfirmAvailable() {
+        try {
+            GridCardSelectScreen screen = AbstractDungeon.gridSelectScreen;
+            if (screen == null || screen.confirmButton == null) {
+                return false;
+            }
+            if (screen.confirmScreenUp || screen.isJustForConfirming) {
+                return true;
+            }
+            boolean hidden = false;
+            try {
+                hidden = (boolean) ReflectionHacks.getPrivate(
+                        screen.confirmButton,
+                        GridSelectConfirmButton.class,
+                        "isHidden"
+                );
+            } catch (Exception ignored) {
+                // fall through
+            }
+            return !hidden && !screen.confirmButton.isDisabled;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isGridScreenCancelAvailable() {
+        try {
+            GridCardSelectScreen screen = AbstractDungeon.gridSelectScreen;
+            if (screen == null) {
+                return false;
+            }
+            boolean canCancel = false;
+            try {
+                canCancel = (boolean) ReflectionHacks.getPrivate(
+                        screen,
+                        GridCardSelectScreen.class,
+                        "canCancel"
+                );
+            } catch (Exception ignored) {
+                // fall through
+            }
+            if (canCancel && (screen.forPurge || screen.forTransform || screen.forUpgrade ||
+                    AbstractDungeon.previousScreen == AbstractDungeon.CurrentScreen.SHOP)) {
+                return true;
+            }
+            return screen.confirmScreenUp;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> getRestRoomChoices() {
+        List<String> choices = new ArrayList<>();
+        try {
+            if (!(AbstractDungeon.getCurrRoom() instanceof RestRoom)) {
+                return choices;
+            }
+            RestRoom room = (RestRoom) AbstractDungeon.getCurrRoom();
+            if (room.campfireUI == null) {
+                return choices;
+            }
+            ArrayList<AbstractCampfireOption> buttons = (ArrayList<AbstractCampfireOption>) ReflectionHacks.getPrivate(
+                    room.campfireUI,
+                    CampfireUI.class,
+                    "buttons"
+            );
+            if (buttons == null) {
+                return choices;
+            }
+            for (AbstractCampfireOption button : buttons) {
+                if (button != null && button.usable) {
+                    choices.add(getCampfireOptionName(button));
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("Error reading rest room choices", e);
+        }
+        return choices;
+    }
+
+    private String getCampfireOptionName(AbstractCampfireOption option) {
+        String classname = option.getClass().getSimpleName();
+        if (classname.endsWith("Option")) {
+            return classname.substring(0, classname.length() - "Option".length()).toLowerCase();
+        }
+        return classname.toLowerCase();
+    }
+
+    private String removeTextFormatting(String text) {
+        if (text == null) {
+            return "";
+        }
+        text = text.replaceAll("~|@(\\S+)~|@", "$1");
+        return text.replaceAll("#.|NL", "").trim();
     }
 
     private boolean isProceedAvailable() {
